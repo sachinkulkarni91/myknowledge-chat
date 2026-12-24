@@ -32,6 +32,8 @@ class Settings:
     client_id: str = ""
     environment_id: str = ""
     agent_schema_name: str = ""
+    # The voice agent behind the avatar API (/api/avatar/...). Same environment and sign-in.
+    voice_agent_schema_name: str = "craf4_MyKnowledgeAvatarVoice"
     token_scope: str = "https://api.powerplatform.com/.default"
 
     # The dedicated service account the agent is called as. Username only; the
@@ -50,6 +52,12 @@ class Settings:
 
     max_question_chars: int = 2000
 
+    # Whole-turn limit for agent calls. Specialist turns take 2-3 minutes; the
+    # SDK's own default (300 s) is too short for slow ones.
+    turn_timeout_seconds: float = 600
+    # Avatar stream: send an SSE comment this often while waiting, so proxies and Unity keep the connection open.
+    keepalive_seconds: float = 15
+
     # Serve Swagger UI at /docs. Off by default; for local testing only.
     enable_docs: bool = False
 
@@ -66,6 +74,7 @@ class Settings:
             client_id=env("CLIENT_ID", "").strip(),
             environment_id=env("ENVIRONMENT_ID", "").strip(),
             agent_schema_name=env("AGENT_SCHEMA_NAME", "").strip(),
+            voice_agent_schema_name=env("VOICE_AGENT_SCHEMA_NAME", cls.voice_agent_schema_name).strip(),
             token_scope=env("TOKEN_SCOPE", cls.token_scope).strip(),
             service_account_username=env("SERVICE_ACCOUNT_USERNAME", "").strip(),
             token_cache_path=env("TOKEN_CACHE_PATH", cls.token_cache_path).strip(),
@@ -73,6 +82,8 @@ class Settings:
             mock_delay_seconds=float(env("MOCK_DELAY_SECONDS", cls.mock_delay_seconds)),
             strip_link_hosts=_hosts("STRIP_LINK_HOSTS", "sharepoint.com"),
             max_question_chars=int(env("MAX_QUESTION_CHARS", cls.max_question_chars)),
+            turn_timeout_seconds=float(env("TURN_TIMEOUT_SECONDS", cls.turn_timeout_seconds)),
+            keepalive_seconds=float(env("KEEPALIVE_SECONDS", cls.keepalive_seconds)),
             enable_docs=_flag("ENABLE_DOCS"),
             app_password=env("APP_PASSWORD", ""),
             require_app_password=_flag("REQUIRE_APP_PASSWORD"),

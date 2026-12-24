@@ -2,6 +2,9 @@
 
   POST /api/chat/start    -> {session_id, greeting}
   POST /api/chat/message  -> Server-Sent Events (see app/mapping.py for the event shapes)
+  POST   /api/avatar/sessions                    -> {sessionId}   (voice agent, for the Unity avatar)
+  POST   /api/avatar/sessions/{sessionId}/ask    -> SSE: status, specialist, sentence, done, error
+  DELETE /api/avatar/sessions/{sessionId}
   GET  /healthz
   GET  /docs              -> Swagger UI, only when ENABLE_DOCS=true
   GET  /                  -> the chat page
@@ -15,23 +18,26 @@ from __future__ import annotations
 
 import base64
 import binascii
+import asyncio
 import json
 import logging
 import secrets
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
+from fastapi.responses import FileResponse, PlainTextResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from starlette.datastructures import Headers, MutableHeaders
 
-from .agent_client import AgentClient, CopilotStudioAgent, MockAgent
+from .agent_client import AgentClient, CopilotStudioAgent, MockAgent, MockVoiceAgent
 from .auth import LoginRequiredError
 from .config import ConfigError, Settings
 from .mapping import activity_to_events, stream_events
 from .sessions import InMemorySessionStore, SessionStore
+from .voice import voice_events
 
 log = logging.getLogger("myknowledge")
 
@@ -120,8 +126,45 @@ class MessageIn(BaseModel):
     text: str
 
 
+class AskIn(BaseModel):
+    text: str
+
+
 def sse(event: dict) -> str:
     return f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
+
+
+def named_sse(event: str, data: dict) -> str:
+    return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+
+
+async def with_keepalive(chunks, every: float):
+    """Yield the chunks, plus an SSE comment whenever nothing was sent for `every` seconds."""
+    queue: asyncio.Queue = asyncio.Queue()
+    finished = object()
+
+    async def pump():
+        try:
+            async for chunk in chunks:
+                await queue.put(chunk)
+        finally:
+            await queue.put(finished)
+
+    task = asyncio.create_task(pump())
+    try:
+        while True:
+            try:
+                item = await asyncio.wait_for(queue.get(), timeout=every)
+            except asyncio.TimeoutError:
+                yield ": keep-alive\n\n"
+                continue
+            if item is finished:
+                break
+            yield item
+        await task
+    finally:
+        if not task.done():
+            task.cancel()
 
 
 def _looks_like_auth_failure(exc: Exception) -> bool:
@@ -134,6 +177,7 @@ def create_app(
     settings: Settings | None = None,
     agent: AgentClient | None = None,
     store: SessionStore | None = None,
+    voice_agent: AgentClient | None = None,
 ) -> FastAPI:
     resolved = settings or Settings.from_env()
     if resolved.require_app_password and not resolved.app_password:
@@ -144,15 +188,22 @@ def create_app(
         logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
         if agent is not None:
             resolved_agent = agent
+            resolved_voice = voice_agent or MockVoiceAgent(0)
         elif resolved.mock_agent:
             resolved_agent = MockAgent(resolved.mock_delay_seconds)
+            resolved_voice = voice_agent or MockVoiceAgent(resolved.mock_delay_seconds)
             log.warning("MOCK_AGENT is on: answers are fake. Set MOCK_AGENT=false for the real agent.")
         else:
             resolved.require_real_agent_config()
             resolved_agent = CopilotStudioAgent(resolved)
+            resolved_voice = voice_agent or CopilotStudioAgent(
+                resolved, agent_schema_name=resolved.voice_agent_schema_name
+            )
         app.state.settings = resolved
         app.state.agent = resolved_agent
         app.state.store = store or InMemorySessionStore()
+        app.state.voice_agent = resolved_voice
+        app.state.avatar_store = InMemorySessionStore()
         app.state.busy = set()  # sessions with a turn in progress
         yield
 
@@ -234,6 +285,75 @@ def create_app(
 
         return StreamingResponse(
             events(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
+    # ------------------------------------------------------------------ avatar (voice agent)
+
+    @app.post("/api/avatar/sessions")
+    async def avatar_start(request: Request):
+        """Visitor taps "begin": one voice-agent conversation per visitor."""
+        state = request.app.state
+        try:
+            result = await state.voice_agent.start()
+        except LoginRequiredError as exc:
+            log.error("avatar start failed: %s", exc)
+            raise HTTPException(status_code=503, detail=SIGNED_OUT)
+        except Exception as exc:
+            log.error("avatar start failed: %s", type(exc).__name__, exc_info=True)
+            detail = REJECTED if _looks_like_auth_failure(exc) else UNREACHABLE
+            raise HTTPException(status_code=502, detail=detail)
+        session_id = state.avatar_store.create(result.conversation_id)
+        log.info("avatar session %s started", session_id[:6])
+        return {"sessionId": session_id}
+
+    @app.delete("/api/avatar/sessions/{session_id}", status_code=204)
+    async def avatar_end(session_id: str, request: Request):
+        """Visitor leaves or goes idle. The next visitor gets a fresh conversation."""
+        request.app.state.avatar_store.delete(session_id)
+        return Response(status_code=204)
+
+    @app.post("/api/avatar/sessions/{session_id}/ask")
+    async def avatar_ask(session_id: str, body: AskIn, request: Request):
+        state = request.app.state
+        text = body.text.strip()
+        if not text:
+            raise HTTPException(status_code=422, detail="Say a question first.")
+        if len(text) > state.settings.max_question_chars:
+            raise HTTPException(status_code=422, detail="That question is too long.")
+        conversation_id = state.avatar_store.get(session_id)
+        if conversation_id is None:
+            raise HTTPException(status_code=404, detail="This session has expired. Start a new one.")
+        busy_key = "avatar:" + session_id
+        if busy_key in state.busy:
+            raise HTTPException(status_code=409, detail="Wait for the current answer to finish.")
+
+        state.busy.add(busy_key)
+        short_id = session_id[:6]
+
+        async def events():
+            started = time.perf_counter()
+            try:
+                yield named_sse("status", {"state": "thinking"})
+                log.info("avatar session %s: question received (%d chars)", short_id, len(text))
+                async for event in voice_events(state.voice_agent.ask(text, conversation_id)):
+                    data = event["data"]
+                    if event["event"] == "done":
+                        data = {**data, "seconds": round(time.perf_counter() - started, 1)}
+                    yield named_sse(event["event"], data)
+            except LoginRequiredError as exc:
+                log.error("avatar session %s: %s", short_id, exc)
+                yield named_sse("error", {"message": SIGNED_OUT})
+            except Exception as exc:
+                log.error("avatar session %s: turn failed: %s", short_id, type(exc).__name__, exc_info=True)
+                message = REJECTED if _looks_like_auth_failure(exc) else FAILED_TURN
+                yield named_sse("error", {"message": message})
+            finally:
+                state.busy.discard(busy_key)
+
+        return StreamingResponse(
+            with_keepalive(events(), state.settings.keepalive_seconds),
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )

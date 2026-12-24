@@ -22,6 +22,8 @@ services:
         value: 1df61fa7-e8c3-e4f7-be8a-2751e060fb0e
       - key: AGENT_SCHEMA_NAME
         value: craf4_MyKnowledgeAILabBuild
+      - key: VOICE_AGENT_SCHEMA_NAME
+        value: craf4_MyKnowledgeAvatarVoice
       - key: TOKEN_SCOPE
         value: https://api.powerplatform.com/.default
       - key: TOKEN_CACHE_PATH
