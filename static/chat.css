@@ -370,6 +370,60 @@ button.primary:disabled,
   cursor: not-allowed;
 }
 
+/* ---- voice ---------------------------------------------------------------- */
+
+.masthead-actions { display: flex; align-items: center; gap: 1rem; }
+
+.voice-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  min-height: 2.25rem;
+  padding: 0.3rem 0.85rem;
+  border: 1px solid var(--pen);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--pen);
+  font: 600 0.9rem var(--sans);
+  cursor: pointer;
+}
+.voice-toggle:hover:not(:disabled) { background: var(--pen-soft); }
+.voice-toggle[aria-pressed="true"] { background: var(--pen); color: var(--on-pen); }
+.voice-toggle:disabled { opacity: 0.5; cursor: not-allowed; }
+
+.mic {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 2.75rem;
+  height: 2.75rem;
+  flex: none;
+  border: 1px solid var(--rule);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--pen);
+  cursor: pointer;
+}
+.mic:hover:not(:disabled) { border-color: var(--pen); }
+.mic:disabled { opacity: 0.55; cursor: not-allowed; }
+.mic.is-listening { border-color: var(--danger); background: var(--danger); color: var(--surface); animation: pulse 1.2s ease-in-out infinite; }
+@keyframes pulse { 50% { box-shadow: 0 0 0 6px color-mix(in srgb, var(--danger) 25%, transparent); } }
+
+.answer.spoken p { margin: 0; }
+.sentence.is-speaking { background: var(--mark); border-radius: 3px; box-decoration-break: clone; -webkit-box-decoration-break: clone; }
+
+.voice-status { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.5rem 1rem; margin-top: 0.9rem; color: var(--muted); font-size: 0.9rem; }
+
+.api-events { margin-top: 0.9rem; font-size: 0.85rem; color: var(--muted); }
+.api-events summary { cursor: pointer; font-weight: 600; color: var(--pen); }
+.api-event-list { margin: 0.5rem 0 0; padding: 0.6rem 0.8rem; list-style: none; border: 1px solid var(--rule); border-radius: 8px; background: var(--surface); font-family: var(--mono); font-size: 0.78rem; max-height: 18rem; overflow: auto; }
+.api-event { display: grid; grid-template-columns: 4.2rem 6.5rem 1fr; gap: 0.6rem; padding: 0.15rem 0; }
+.api-time { text-align: right; color: var(--muted); }
+.api-name { font-weight: 600; color: var(--ink); }
+.api-detail { overflow-wrap: anywhere; color: var(--ink); }
+.api-event.is-specialist .api-name { color: var(--pen); }
+.api-event.is-error .api-name { color: var(--danger); }
+
 /* ---- small screens and preferences -------------------------------------- */
 
 @media (max-width: 30rem) {
@@ -381,4 +435,5 @@ button.primary:disabled,
 @media (prefers-reduced-motion: reduce) {
   .dots i { animation: none; opacity: 0.7; }
   .source.is-active .excerpt { animation: none; }
+  .mic.is-listening { animation: none; }
 }
